@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliPad 橫屏全螢幕
 // @namespace    bilipad
-// @version      1.6.0
+// @version      1.7.0
 // @description  iPad Safari 看 B站網頁版：一鍵網頁全螢幕、長按影片二倍速（彈幕同步加速）、搜尋結果重新排序（精選：近期熱門＋高播放）與「直播」分頁、點彈幕停住並可按讚／複製、新影片不再自動靜音，接近 HD 版 App 的手感。
 // @match        *://*.bilibili.com/*
 // @match        *://bilibili.com/*
@@ -648,8 +648,8 @@
   const setTab = (t) => { if (t) document.body.dataset.bilipadTab = t; else delete document.body.dataset.bilipadTab; };
   const curTab = () => document.body.dataset.bilipadTab || null;
 
-  async function searchApi(type, kw, order, page) {
-    const url = `https://api.bilibili.com/x/web-interface/search/type?search_type=${type}&keyword=${encodeURIComponent(kw)}&page=${page}${order ? '&order=' + order : ''}`;
+  async function searchApi(type, kw, order, page, extra = '') {
+    const url = `https://api.bilibili.com/x/web-interface/search/type?search_type=${type}&keyword=${encodeURIComponent(kw)}&page=${page}${order ? '&order=' + order : ''}${extra}`;
     const j = await (await fetch(url, { credentials: 'include' })).json();
     if (j.code !== 0) throw new Error(j.message || String(j.code));
     return j.data;
@@ -660,14 +660,12 @@
   //   總播放（log）＋ 每天平均播放（log，代表「最近火不火」）＋ 關鍵字在標題的加分 ＋ 互動率小加分
   //   播放很少的影片（< 2000）扣分，所以「很新但只有幾十幾百播放」會沉下去
   const PICK_SOURCES = [['totalrank', [1, 2, 3]], ['click', [1, 2]], ['stow', [1]], ['pubdate', [1, 2]]];
-  async function fetchPick(kw) {
-    const pool = new Map();
-    const jobs = [];
-    PICK_SOURCES.forEach(([order, pages]) => pages.forEach((p) => jobs.push([order, p])));
+  const RECENT_DAYS = 45; // 「近期」的範圍
+  // 抓一批搜尋結果放進 pool（同一支影片只留一份）；一次兩個請求，避免太快被 B站擋
+  async function fetchJobs(kw, pool, jobs, base = false) {
     let ok = 0, lastErr = null;
-    // 一次兩個請求，避免太快被 B站擋
     for (let i = 0; i < jobs.length; i += 2) {
-      const res = await Promise.allSettled(jobs.slice(i, i + 2).map(([o, p]) => searchApi('video', kw, o, p).then((d) => [o, p, d])));
+      const res = await Promise.allSettled(jobs.slice(i, i + 2).map(([o, p, extra]) => searchApi('video', kw, o, p, extra).then((d) => [o, p, d])));
       for (const r of res) {
         if (r.status !== 'fulfilled') { lastErr = r.reason; continue; }
         ok++;
@@ -675,11 +673,29 @@
         (d.result || []).forEach((v, idx) => {
           if (v.type !== 'video' || !v.bvid) return;
           const prev = pool.get(v.bvid) || { v };
-          if (o === 'totalrank') prev.relRank = (p - 1) * 20 + idx; // B站自己的相關度排名
+          if (base) prev.base = true; // 「精選」只用這批，分支多抓的不影響它
+          if (o === 'totalrank') prev.relRank = Math.min(prev.relRank ?? 999, (p - 1) * 20 + idx); // B站自己的相關度排名
           pool.set(v.bvid, prev);
         });
       }
     }
+    return { ok, lastErr };
+  }
+  // 兩個分支各自多抓的資料
+  function branchJobs(kind) {
+    const now = Math.floor(Date.now() / 1000), cut = now - RECENT_DAYS * 86400;
+    if (kind === 'recent') { // 近 45 天內最多播放／最相關的
+      const R = `&pubtime_begin_s=${cut}&pubtime_end_s=${now}`;
+      return [['click', 1, R], ['click', 2, R], ['totalrank', 1, R], ['totalrank', 2, R]];
+    }
+    const P = `&pubtime_begin_s=1&pubtime_end_s=${cut}`; // 45 天以前的
+    return [['totalrank', 1, P], ['totalrank', 2, P], ['click', 1, P], ['click', 2, P], ['click', 3, '']];
+  }
+
+  async function fetchPick(kw, pool = new Map()) {
+    const jobs = [];
+    PICK_SOURCES.forEach(([order, pages]) => pages.forEach((p) => jobs.push([order, p, ''])));
+    const { ok, lastErr } = await fetchJobs(kw, pool, jobs, true);
     // 「綜合」頁上方的 UP主卡片（例如官方帳號）裡的影片不在一般搜尋結果裡，另外抓
     try {
       const j = await (await fetch(`https://api.bilibili.com/x/web-interface/search/all/v2?keyword=${encodeURIComponent(kw)}&page=1`, { credentials: 'include' })).json();
@@ -687,13 +703,13 @@
         if (card.result_type !== 'bili_user') continue;
         for (const u of card.data || []) for (const r of u.res || []) {
           if (!r.bvid || pool.has(r.bvid)) continue;
-          pool.set(r.bvid, { upCard: true, v: { type: 'video', bvid: r.bvid, title: r.title, pubdate: r.pubdate, pic: r.pic, play: r.play,
+          pool.set(r.bvid, { upCard: true, base: true, v: { type: 'video', bvid: r.bvid, title: r.title, pubdate: r.pubdate, pic: r.pic, play: r.play,
             video_review: r.dm, favorites: r.fav, like: 0, duration: r.duration, author: u.uname, hit_columns: ['author'] } });
         }
       }
     } catch (_) {}
     if (!ok) throw lastErr || new Error('搜尋失敗');
-    return [...pool.values()].map(scoreVideo(kw));
+    return pool;
   }
 
   const scoreVideo = (kw) => (item) => {
@@ -720,7 +736,7 @@
     const ever = Math.log10(play + 1) + 2.6 * rel + 4 * engage - penalty;
     const score = 0.5 * Math.log10(play + 1) + 0.8 * Math.log10(perDay + 1) + 2.6 * rel + 4 * engage - penalty;
     const chip = ageDays <= 14 && perDay >= 2000 ? ['hot', '近期熱門'] : play >= 1e6 ? ['big', '百萬播放'] : play >= 1e5 ? ['big', '高播放'] : null;
-    return { v, play, ageDays, perDay, rel, score, trend, ever, chip };
+    return { v, play, ageDays, perDay, rel, score, trend, ever, chip, base: !!item.base };
   };
 
   // 綜合熱度：「近期熱門」和「播放數本來就高」兩條清單輪流各放一支，兩種好影片都會排在前面
@@ -737,12 +753,17 @@
     list.slice().sort((a, b) => b.score - a.score).forEach(push); // 剩下的（不太相關、播放很少）放最後
     return out;
   }
+  // 精選：上面的交錯排法。近期熱門：45 天內，依每天平均播放。往期熱門：45 天以前，依總播放。
   const PICK_SORTS = {
-    score: ['綜合熱度', null],
-    recent: ['近期熱門', (a, b) => (b.ageDays <= 30) - (a.ageDays <= 30) || b.perDay * b.rel - a.perDay * a.rel],
-    play: ['最多播放', (a, b) => b.play * b.rel - a.play * a.rel],
+    score: ['精選', '近期熱門與往期熱門交錯', (list) => interleave(list.filter((x) => x.base))],
+    recent: ['近期熱門', `近 ${RECENT_DAYS} 天內，依每天平均播放`, (list) => list
+      .filter((x) => x.ageDays <= RECENT_DAYS && x.rel >= 0.45 && x.play >= 1000).sort((a, b) => b.trend - a.trend)],
+    past: ['往期熱門', `${RECENT_DAYS} 天以前，依總播放`, (list) => list
+      .filter((x) => x.ageDays > RECENT_DAYS && x.rel >= 0.45 && x.play >= 2000).sort((a, b) => b.ever - a.ever)],
   };
   let pickSort = 'score';
+  let pickState = null; // { kw, pool, loaded: Set(分支) }
+  const scoredList = () => [...pickState.pool.values()].map(scoreVideo(pickState.kw));
 
   function ago(days, ts) {
     if (days < 1 / 24) return '剛剛';
@@ -752,13 +773,15 @@
     return days < 365 ? `${d.getMonth() + 1}-${d.getDate()}` : `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
   }
 
-  function drawPick(panel, list) {
-    const sorted = pickSort === 'score' ? interleave(list) : list.slice().sort(PICK_SORTS[pickSort][1]);
-    panel.innerHTML = `<div class="bl-head"><span>共 ${sorted.length} 支影片</span><div class="bl-sorts">${
+  function drawPick(panel) {
+    const [, hint, rank] = PICK_SORTS[pickSort];
+    const sorted = rank(scoredList());
+    const loading = pickSort !== 'score' && !pickState.loaded.has(pickSort);
+    panel.innerHTML = `<div class="bl-head"><span>共 ${sorted.length} 支影片 · ${hint}${loading ? ' · 載入更多中…' : ''}</span><div class="bl-sorts">${
       Object.entries(PICK_SORTS).map(([k, [name]]) => `<button data-sort="${k}" class="${k === pickSort ? 'on' : ''}">${name}</button>`).join('')
     }</div></div><div class="bl-grid"></div>`;
-    panel.querySelectorAll('.bl-sorts button').forEach((b) => b.addEventListener('click', () => { pickSort = b.dataset.sort; drawPick(panel, list); }));
-    panel.querySelector('.bl-grid').innerHTML = sorted.map((x, i) => {
+    panel.querySelectorAll('.bl-sorts button').forEach((b) => b.addEventListener('click', () => { pickSort = b.dataset.sort; drawPick(panel); loadBranch(panel); }));
+    panel.querySelector('.bl-grid').innerHTML = sorted.length ? sorted.map((x, i) => {
       const v = x.v;
       return `<a href="https://www.bilibili.com/video/${esc(v.bvid)}" target="_blank" rel="noopener">
         <div class="bl-cover"><img loading="lazy" referrerpolicy="no-referrer" src="${esc(https(v.pic))}@412w_232h_1c.webp" onerror="this.onerror=null;this.src=this.src.replace(/@.*$/,'')">
@@ -767,7 +790,16 @@
         <div class="bl-title">${keepEm(v.title)}</div>
         <div class="bl-up"><span>${esc(v.author)}</span><span>· ${ago(x.ageDays, v.pubdate)}</span></div>
       </a>`;
-    }).join('');
+    }).join('') : (loading ? '' : '<div class="bl-msg">這個分類沒有符合的影片</div>');
+  }
+
+  // 切到「近期熱門／往期熱門」時，第一次會多抓那個分支專屬的資料
+  async function loadBranch(panel) {
+    const st = pickState, kind = pickSort;
+    if (!st || kind === 'score' || st.loaded.has(kind)) return;
+    st.loaded.add(kind);
+    await fetchJobs(st.kw, st.pool, branchJobs(kind));
+    if (pickState === st && pickSort === kind && document.contains(panel)) drawPick(panel);
   }
 
   async function renderPick(panel) {
@@ -776,10 +808,12 @@
     panel.dataset.kw = kw;
     panel.innerHTML = '<div class="bl-msg">正在整理搜尋結果…</div>';
     try {
-      const list = await fetchPick(kw);
+      const pool = await fetchPick(kw);
       if (panel.dataset.kw !== kw) return;
-      if (!list.length) { panel.innerHTML = '<div class="bl-msg">沒有找到影片</div>'; return; }
-      drawPick(panel, list);
+      if (!pool.size) { panel.innerHTML = '<div class="bl-msg">沒有找到影片</div>'; return; }
+      pickState = { kw, pool, loaded: new Set() };
+      drawPick(panel);
+      loadBranch(panel);
     } catch (e) {
       panel.dataset.kw = '';
       panel.innerHTML = `<div class="bl-msg">載入失敗：${esc(e.message)}（點上面的「綜合」看 B站原本的結果）</div>`;
