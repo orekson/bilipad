@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BiliPad 橫屏全螢幕
 // @namespace    bilipad
-// @version      1.5.0
-// @description  iPad Safari 看 B站網頁版：一鍵網頁全螢幕、長按影片二倍速（彈幕同步加速）、搜尋結果多一個「直播」分頁（依觀看人數排序）、點彈幕停住並可按讚／複製、新影片不再自動靜音，接近 HD 版 App 的手感。
+// @version      1.6.0
+// @description  iPad Safari 看 B站網頁版：一鍵網頁全螢幕、長按影片二倍速（彈幕同步加速）、搜尋結果重新排序（精選：近期熱門＋高播放）與「直播」分頁、點彈幕停住並可按讚／複製、新影片不再自動靜音，接近 HD 版 App 的手感。
 // @match        *://*.bilibili.com/*
 // @match        *://bilibili.com/*
 // @include      *://*.bilibili.com/*
@@ -152,6 +152,7 @@
       localStorage.setItem(FAST_KEY, fastMode);
       warmVideo(true);
     });
+    row('搜尋時預設顯示「精選」', () => (pickDefault ? '開' : '關'), () => { pickDefault = !pickDefault; localStorage.setItem(PICK_KEY, pickDefault ? 'on' : 'off'); });
     row('放開時顯示卡頓測量', () => (debug ? '開' : '關'), () => { debug = !debug; localStorage.setItem(DEBUG_KEY, debug ? 'on' : 'off'); });
     const close = document.createElement('button');
     close.className = 'close';
@@ -602,49 +603,198 @@
     });
   }
 
-  // ---- 搜尋結果：「直播」分頁，依觀看人數排序 ----
-  const LIVE_CSS = `
-    body.bilipad-live .search-content--gray{display:none!important}
-    body.bilipad-live .vui_tabs--nav-item-active:not(#bilipad-live-tab) .vui_tabs--nav-text{color:#61666d!important}
-    body.bilipad-live .vui_tabs--nav-slider{display:none!important}
-    body.bilipad-live #bilipad-live-tab .vui_tabs--nav-text{color:#00aeec!important}
-    body.bilipad-live #bilipad-live-tab .vui_tabs--nav-link{position:relative}
-    body.bilipad-live #bilipad-live-tab .vui_tabs--nav-link::after{content:"";position:absolute;left:0;right:0;bottom:0;height:4px;border-radius:2px;background:#00aeec}
-    #bilipad-live-panel{display:none;max-width:1200px;margin:0 auto;padding:16px 24px 40px;box-sizing:border-box}
-    body.bilipad-live #bilipad-live-panel{display:block}
-    #bilipad-live-panel .bl-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;color:#61666d;font-size:13px}
-    #bilipad-live-panel .bl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:20px 16px}
-    #bilipad-live-panel a{color:inherit;text-decoration:none;display:block}
-    #bilipad-live-panel .bl-cover{position:relative;aspect-ratio:16/9;border-radius:6px;overflow:hidden;background:#e3e5e7}
-    #bilipad-live-panel .bl-cover img{width:100%;height:100%;object-fit:cover;display:block}
-    #bilipad-live-panel .bl-cover::after{content:"";position:absolute;left:0;right:0;bottom:0;height:40%;background:linear-gradient(transparent,rgba(0,0,0,.6))}
-    #bilipad-live-panel .bl-badge{position:absolute;left:8px;top:8px;z-index:1;background:#ff6699;color:#fff;font-size:12px;line-height:18px;padding:0 6px;border-radius:4px}
-    #bilipad-live-panel .bl-rank{position:absolute;right:8px;top:8px;z-index:1;background:rgba(0,0,0,.5);color:#fff;font-size:12px;line-height:18px;padding:0 6px;border-radius:4px}
-    #bilipad-live-panel .bl-stats{position:absolute;left:8px;right:8px;bottom:6px;z-index:1;color:#fff;font-size:13px;display:flex;justify-content:space-between;gap:6px}
-    #bilipad-live-panel .bl-stats span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    #bilipad-live-panel .bl-title{margin-top:8px;font-size:14px;line-height:22px;font-weight:500;color:#18191c;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-    #bilipad-live-panel .bl-title em{font-style:normal;color:#f25d8e}
-    #bilipad-live-panel .bl-up{margin-top:4px;display:flex;align-items:center;gap:6px;font-size:13px;color:#9499a0}
-    #bilipad-live-panel .bl-up img{width:20px;height:20px;border-radius:50%}
-    #bilipad-live-panel .bl-msg{padding:60px 0;text-align:center;color:#9499a0;font-size:14px}
+  // ---- 搜尋結果：自訂分頁「精選」（重新排序影片）與「直播」（依觀看人數） ----
+  const SEARCH_CSS = `
+    body[data-bilipad-tab] .search-content--gray{display:none!important}
+    body[data-bilipad-tab] .vui_tabs--nav-item-active:not(.bilipad-tab) .vui_tabs--nav-text{color:#61666d!important}
+    body[data-bilipad-tab] .vui_tabs--nav-slider{display:none!important}
+    body[data-bilipad-tab="pick"] #bilipad-pick-tab .vui_tabs--nav-text,
+    body[data-bilipad-tab="live"] #bilipad-live-tab .vui_tabs--nav-text{color:#00aeec!important}
+    .bilipad-tab .vui_tabs--nav-link{position:relative}
+    body[data-bilipad-tab="pick"] #bilipad-pick-tab .vui_tabs--nav-link::after,
+    body[data-bilipad-tab="live"] #bilipad-live-tab .vui_tabs--nav-link::after{content:"";position:absolute;left:0;right:0;bottom:0;height:4px;border-radius:2px;background:#00aeec}
+    .bp-panel{display:none;max-width:1200px;margin:0 auto;padding:16px 24px 40px;box-sizing:border-box}
+    body[data-bilipad-tab="pick"] #bilipad-pick-panel, body[data-bilipad-tab="live"] #bilipad-live-panel{display:block}
+    .bp-panel .bl-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px;color:#61666d;font-size:13px}
+    .bp-panel .bl-sorts{display:flex;gap:8px}
+    .bp-panel .bl-sorts button{border:none;background:#f1f2f3;color:#61666d;font:13px -apple-system,sans-serif;padding:6px 14px;border-radius:16px;-webkit-tap-highlight-color:transparent}
+    .bp-panel .bl-sorts button.on{background:#dff6fd;color:#00aeec;font-weight:500}
+    .bp-panel .bl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:20px 16px}
+    .bp-panel a{color:inherit;text-decoration:none;display:block}
+    .bp-panel .bl-cover{position:relative;aspect-ratio:16/9;border-radius:6px;overflow:hidden;background:#e3e5e7}
+    .bp-panel .bl-cover img{width:100%;height:100%;object-fit:cover;display:block}
+    .bp-panel .bl-cover::after{content:"";position:absolute;left:0;right:0;bottom:0;height:40%;background:linear-gradient(transparent,rgba(0,0,0,.6))}
+    .bp-panel .bl-badge{position:absolute;left:8px;top:8px;z-index:1;background:#ff6699;color:#fff;font-size:12px;line-height:18px;padding:0 6px;border-radius:4px}
+    .bp-panel .bl-badge.hot{background:#ff7f24}
+    .bp-panel .bl-badge.big{background:#00aeec}
+    .bp-panel .bl-rank{position:absolute;right:8px;top:8px;z-index:1;background:rgba(0,0,0,.5);color:#fff;font-size:12px;line-height:18px;padding:0 6px;border-radius:4px}
+    .bp-panel .bl-stats{position:absolute;left:8px;right:8px;bottom:6px;z-index:1;color:#fff;font-size:13px;display:flex;justify-content:space-between;gap:6px}
+    .bp-panel .bl-stats span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .bp-panel .bl-title{margin-top:8px;font-size:14px;line-height:22px;font-weight:500;color:#18191c;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    .bp-panel .bl-title em{font-style:normal;color:#f25d8e}
+    .bp-panel .bl-up{margin-top:4px;display:flex;align-items:center;gap:6px;font-size:13px;color:#9499a0;white-space:nowrap;overflow:hidden}
+    .bp-panel .bl-up img{width:20px;height:20px;border-radius:50%}
+    .bp-panel .bl-msg{padding:60px 0;text-align:center;color:#9499a0;font-size:14px}
   `;
-  let liveKw = null, liveCssAdded = false;
+  const PICK_KEY = 'bilipad-pick-default';
+  let pickDefault = localStorage.getItem(PICK_KEY) !== 'off'; // 搜尋時預設顯示「精選」
+  let searchCssAdded = false, searchKw = null;
   const kwNow = () => new URLSearchParams(location.search).get('keyword') || '';
-  const fmtNum = (n) => n >= 1e4 ? (n / 1e4).toFixed(n >= 1e5 ? 0 : 1).replace(/\.0$/, '') + '萬' : String(n);
+  const fmtNum = (n) => n >= 1e8 ? (n / 1e8).toFixed(1).replace(/\.0$/, '') + '億' : n >= 1e4 ? (n / 1e4).toFixed(n >= 1e5 ? 0 : 1).replace(/\.0$/, '') + '萬' : String(n);
   const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const keepEm = (t) => esc(t).replace(/&lt;em class=&quot;keyword&quot;&gt;/g, '<em>').replace(/&lt;\/em&gt;/g, '</em>');
   const https = (u) => (u || '').replace(/^\/\//, 'https://').replace(/^http:/, 'https:');
+  const plain = (t) => String(t || '').replace(/<[^>]+>/g, '').toLowerCase().replace(/\s+/g, '');
+  const setTab = (t) => { if (t) document.body.dataset.bilipadTab = t; else delete document.body.dataset.bilipadTab; };
+  const curTab = () => document.body.dataset.bilipadTab || null;
 
+  async function searchApi(type, kw, order, page) {
+    const url = `https://api.bilibili.com/x/web-interface/search/type?search_type=${type}&keyword=${encodeURIComponent(kw)}&page=${page}${order ? '&order=' + order : ''}`;
+    const j = await (await fetch(url, { credentials: 'include' })).json();
+    if (j.code !== 0) throw new Error(j.message || String(j.code));
+    return j.data;
+  }
+
+  // ---- 精選：自己重新排序 ----
+  // 抓幾種排序的結果合在一起（綜合、最多播放、最多收藏、最新），再用自己的分數排：
+  //   總播放（log）＋ 每天平均播放（log，代表「最近火不火」）＋ 關鍵字在標題的加分 ＋ 互動率小加分
+  //   播放很少的影片（< 2000）扣分，所以「很新但只有幾十幾百播放」會沉下去
+  const PICK_SOURCES = [['totalrank', [1, 2, 3]], ['click', [1, 2]], ['stow', [1]], ['pubdate', [1, 2]]];
+  async function fetchPick(kw) {
+    const pool = new Map();
+    const jobs = [];
+    PICK_SOURCES.forEach(([order, pages]) => pages.forEach((p) => jobs.push([order, p])));
+    let ok = 0, lastErr = null;
+    // 一次兩個請求，避免太快被 B站擋
+    for (let i = 0; i < jobs.length; i += 2) {
+      const res = await Promise.allSettled(jobs.slice(i, i + 2).map(([o, p]) => searchApi('video', kw, o, p).then((d) => [o, p, d])));
+      for (const r of res) {
+        if (r.status !== 'fulfilled') { lastErr = r.reason; continue; }
+        ok++;
+        const [o, p, d] = r.value;
+        (d.result || []).forEach((v, idx) => {
+          if (v.type !== 'video' || !v.bvid) return;
+          const prev = pool.get(v.bvid) || { v };
+          if (o === 'totalrank') prev.relRank = (p - 1) * 20 + idx; // B站自己的相關度排名
+          pool.set(v.bvid, prev);
+        });
+      }
+    }
+    // 「綜合」頁上方的 UP主卡片（例如官方帳號）裡的影片不在一般搜尋結果裡，另外抓
+    try {
+      const j = await (await fetch(`https://api.bilibili.com/x/web-interface/search/all/v2?keyword=${encodeURIComponent(kw)}&page=1`, { credentials: 'include' })).json();
+      for (const card of j.data?.result || []) {
+        if (card.result_type !== 'bili_user') continue;
+        for (const u of card.data || []) for (const r of u.res || []) {
+          if (!r.bvid || pool.has(r.bvid)) continue;
+          pool.set(r.bvid, { upCard: true, v: { type: 'video', bvid: r.bvid, title: r.title, pubdate: r.pubdate, pic: r.pic, play: r.play,
+            video_review: r.dm, favorites: r.fav, like: 0, duration: r.duration, author: u.uname, hit_columns: ['author'] } });
+        }
+      }
+    } catch (_) {}
+    if (!ok) throw lastErr || new Error('搜尋失敗');
+    return [...pool.values()].map(scoreVideo(kw));
+  }
+
+  const scoreVideo = (kw) => (item) => {
+    const v = item.v;
+    const play = Math.max(0, Number(v.play) || 0);
+    const ageDays = Math.max(0.05, (Date.now() / 1000 - (v.pubdate || 0)) / 86400);
+    const perDay = play / (ageDays + 1);
+    const hits = v.hit_columns || [];
+    const k = plain(kw);
+    // 關鍵字出現在標題最可靠；只有「標籤」符合的常常是不相關的熱門影片，給低分
+    let rel = 0.25;
+    if (k && plain(v.title).includes(k)) rel = 1;
+    else if (hits.includes('title')) rel = 0.9;
+    else if (item.upCard) rel = 0.85; // 搜尋到的 UP主（多半是官方）自己的影片
+    else if (hits.includes('author')) rel = 0.5;
+    else if (hits.includes('description')) rel = 0.45;
+    else if (hits.includes('tag')) rel = 0.35;
+    if (item.relRank != null) rel += 0.12 * (1 - Math.min(item.relRank, 60) / 60); // B站覺得相關的再加一點
+    const engage = play ? Math.min(((Number(v.like) || 0) + 2 * (Number(v.favorites) || 0)) / play, 0.15) : 0;
+    const penalty = play < 500 ? 1.2 : play < 2000 ? 0.5 : 0;
+    // 近期熱門分數：每天平均播放（只算 45 天內的影片）
+    const trend = ageDays <= 45 ? Math.log10(perDay + 1) + 2.6 * rel + 4 * engage - penalty : -Infinity;
+    // 長青分數：總播放數
+    const ever = Math.log10(play + 1) + 2.6 * rel + 4 * engage - penalty;
+    const score = 0.5 * Math.log10(play + 1) + 0.8 * Math.log10(perDay + 1) + 2.6 * rel + 4 * engage - penalty;
+    const chip = ageDays <= 14 && perDay >= 2000 ? ['hot', '近期熱門'] : play >= 1e6 ? ['big', '百萬播放'] : play >= 1e5 ? ['big', '高播放'] : null;
+    return { v, play, ageDays, perDay, rel, score, trend, ever, chip };
+  };
+
+  // 綜合熱度：「近期熱門」和「播放數本來就高」兩條清單輪流各放一支，兩種好影片都會排在前面
+  function interleave(list) {
+    const trend = list.filter((x) => x.trend > -Infinity && x.perDay >= 300 && x.rel >= 0.45).sort((a, b) => b.trend - a.trend);
+    const ever = list.filter((x) => x.rel >= 0.45 && x.play >= 2000).sort((a, b) => b.ever - a.ever);
+    const out = [], seen = new Set();
+    const push = (x) => { if (x && !seen.has(x.v.bvid)) { seen.add(x.v.bvid); out.push(x); return true; } return false; };
+    let i = 0, j = 0;
+    while (i < trend.length || j < ever.length) {
+      while (i < trend.length && !push(trend[i++]));
+      while (j < ever.length && !push(ever[j++]));
+    }
+    list.slice().sort((a, b) => b.score - a.score).forEach(push); // 剩下的（不太相關、播放很少）放最後
+    return out;
+  }
+  const PICK_SORTS = {
+    score: ['綜合熱度', null],
+    recent: ['近期熱門', (a, b) => (b.ageDays <= 30) - (a.ageDays <= 30) || b.perDay * b.rel - a.perDay * a.rel],
+    play: ['最多播放', (a, b) => b.play * b.rel - a.play * a.rel],
+  };
+  let pickSort = 'score';
+
+  function ago(days, ts) {
+    if (days < 1 / 24) return '剛剛';
+    if (days < 1) return Math.floor(days * 24) + '小時前';
+    if (days < 30) return Math.floor(days) + '天前';
+    const d = new Date(ts * 1000);
+    return days < 365 ? `${d.getMonth() + 1}-${d.getDate()}` : `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }
+
+  function drawPick(panel, list) {
+    const sorted = pickSort === 'score' ? interleave(list) : list.slice().sort(PICK_SORTS[pickSort][1]);
+    panel.innerHTML = `<div class="bl-head"><span>共 ${sorted.length} 支影片</span><div class="bl-sorts">${
+      Object.entries(PICK_SORTS).map(([k, [name]]) => `<button data-sort="${k}" class="${k === pickSort ? 'on' : ''}">${name}</button>`).join('')
+    }</div></div><div class="bl-grid"></div>`;
+    panel.querySelectorAll('.bl-sorts button').forEach((b) => b.addEventListener('click', () => { pickSort = b.dataset.sort; drawPick(panel, list); }));
+    panel.querySelector('.bl-grid').innerHTML = sorted.map((x, i) => {
+      const v = x.v;
+      return `<a href="https://www.bilibili.com/video/${esc(v.bvid)}" target="_blank" rel="noopener">
+        <div class="bl-cover"><img loading="lazy" referrerpolicy="no-referrer" src="${esc(https(v.pic))}@412w_232h_1c.webp" onerror="this.onerror=null;this.src=this.src.replace(/@.*$/,'')">
+          ${x.chip ? `<span class="bl-badge ${x.chip[0]}">${x.chip[1]}</span>` : ''}<span class="bl-rank">#${i + 1}</span>
+          <div class="bl-stats"><span>▶ ${fmtNum(x.play)}　彈 ${fmtNum(Number(v.video_review) || 0)}</span><span>${esc(v.duration)}</span></div></div>
+        <div class="bl-title">${keepEm(v.title)}</div>
+        <div class="bl-up"><span>${esc(v.author)}</span><span>· ${ago(x.ageDays, v.pubdate)}</span></div>
+      </a>`;
+    }).join('');
+  }
+
+  async function renderPick(panel) {
+    const kw = kwNow();
+    if (panel.dataset.kw === kw) return;
+    panel.dataset.kw = kw;
+    panel.innerHTML = '<div class="bl-msg">正在整理搜尋結果…</div>';
+    try {
+      const list = await fetchPick(kw);
+      if (panel.dataset.kw !== kw) return;
+      if (!list.length) { panel.innerHTML = '<div class="bl-msg">沒有找到影片</div>'; return; }
+      drawPick(panel, list);
+    } catch (e) {
+      panel.dataset.kw = '';
+      panel.innerHTML = `<div class="bl-msg">載入失敗：${esc(e.message)}（點上面的「綜合」看 B站原本的結果）</div>`;
+    }
+  }
+
+  // ---- 直播：依「xx人看過」排序 ----
   async function fetchLive(kw) {
     const rooms = new Map();
-    for (let page = 1; page <= 5; page++) { // 最多抓 5 頁（約 200 間）再自己排序
+    for (let page = 1; page <= 5; page++) {
       // search_type=live 才有「xx人看過」（watched_show），跟 App 顯示的數字一樣
-      const url = `https://api.bilibili.com/x/web-interface/search/type?search_type=live&keyword=${encodeURIComponent(kw)}&page=${page}&order=online`;
-      const j = await (await fetch(url, { credentials: 'include' })).json();
-      if (j.code !== 0) { if (page === 1) throw new Error(j.message || j.code); break; }
-      const list = j.data?.result?.live_room || [];
+      const d = await searchApi('live', kw, 'online', page).catch((e) => { if (page === 1) throw e; return null; });
+      const list = d?.result?.live_room || [];
       for (const r of list) if (r.live_status === 1) rooms.set(r.roomid, r);
-      if (!list.length || page >= (j.data?.pageinfo?.live_room?.numPages || 1)) break;
+      if (!list.length || page >= (d?.pageinfo?.live_room?.numPages || 1)) break;
     }
     const views = (r) => r.watched_show?.num ?? r.online ?? 0;
     return [...rooms.values()].sort((a, b) => views(b) - views(a) || (b.online || 0) - (a.online || 0));
@@ -676,49 +826,67 @@
     }
   }
 
-  function liveTab() {
+  function makeTab(nav, id, text, after) {
+    const tpl = nav.children[0];
+    const li = tpl.cloneNode(true);
+    li.id = id;
+    li.classList.add('bilipad-tab');
+    li.classList.remove('vui_tabs--nav-item-active');
+    li.querySelector('.vui_tabs--nav-text').textContent = text;
+    li.querySelector('.vui_tabs--nav-num')?.remove();
+    after.after(li);
+    return li;
+  }
+
+  function showTab(t) {
+    setTab(t);
+    const p = t && $(`#bilipad-${t}-panel`);
+    if (p) (t === 'pick' ? renderPick : renderLive)(p);
+  }
+
+  function liveTab() { // 每 0.7 秒檢查一次搜尋頁
     if (location.hostname !== 'search.bilibili.com') return;
     const nav = $('.search-tabs .vui_tabs--nav');
-    if (!nav) return;
-    if (!liveCssAdded) { const st = document.createElement('style'); st.textContent = LIVE_CSS; document.head.appendChild(st); liveCssAdded = true; }
-
-    // 換關鍵字就回到原本的頁面
-    const kw = kwNow();
-    if (liveKw !== null && kw !== liveKw) document.body.classList.remove('bilipad-live');
-    liveKw = kw;
-
-    let panel = $('#bilipad-live-panel');
     const content = $('.search-content--gray');
-    if (!panel && content) {
-      panel = document.createElement('div');
-      panel.id = 'bilipad-live-panel';
-      content.parentElement.insertBefore(panel, content);
-    }
-    if (document.body.classList.contains('bilipad-live') && panel) renderLive(panel);
+    if (!nav || !content || !nav.children.length) return;
+    if (!searchCssAdded) { const st = document.createElement('style'); st.textContent = SEARCH_CSS; document.head.appendChild(st); searchCssAdded = true; }
 
-    if ($('#bilipad-live-tab')) return;
-    const items = [...nav.children];
-    const tpl = items[0];
-    if (!tpl) return;
-    // B站自己有「直播」分頁就把它藏起來，改用依人數排序的版本
-    items.forEach((li) => { if (li.textContent.trim().startsWith('直播')) li.style.display = 'none'; });
-    const li = tpl.cloneNode(true);
-    li.id = 'bilipad-live-tab';
-    li.classList.remove('vui_tabs--nav-item-active');
-    li.querySelector('.vui_tabs--nav-text').textContent = '直播';
-    li.querySelector('.vui_tabs--nav-num')?.remove();
-    const anchor = items.find((x) => x.textContent.trim().startsWith('番剧') || x.textContent.trim().startsWith('番劇')) || tpl;
-    anchor.after(li);
-    li.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      document.body.classList.add('bilipad-live');
-      const p = $('#bilipad-live-panel');
-      if (p) { p.dataset.kw = ''; renderLive(p); }
-    }, true);
-    nav.addEventListener('click', (e) => {
-      if (!e.target.closest('#bilipad-live-tab')) document.body.classList.remove('bilipad-live');
-    }, true);
+    for (const t of ['pick', 'live']) {
+      if (!$(`#bilipad-${t}-panel`)) {
+        const p = document.createElement('div');
+        p.id = `bilipad-${t}-panel`;
+        p.className = 'bp-panel';
+        content.parentElement.insertBefore(p, content);
+      }
+    }
+
+    if (!$('#bilipad-pick-tab')) {
+      const items = [...nav.children];
+      items.forEach((li) => { if (!li.classList.contains('bilipad-tab') && li.textContent.trim().startsWith('直播')) li.style.display = 'none'; });
+      const first = items[0];
+      const pick = makeTab(nav, 'bilipad-pick-tab', '精選', first);
+      const anchor = items.find((x) => /^番[剧劇]/.test(x.textContent.trim())) || pick;
+      const live = makeTab(nav, 'bilipad-live-tab', '直播', anchor);
+      for (const [li, t] of [[pick, 'pick'], [live, 'live']]) {
+        li.addEventListener('click', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const p = $(`#bilipad-${t}-panel`);
+          if (p) p.dataset.kw = ''; // 再點一次就重新整理
+          showTab(t);
+        }, true);
+      }
+      nav.addEventListener('click', (e) => { if (!e.target.closest('.bilipad-tab')) setTab(null); }, true);
+    }
+
+    // 換了關鍵字：在「綜合／影片」頁就自動切到「精選」，其他頁維持原樣
+    const kw = kwNow();
+    if (kw !== searchKw) {
+      searchKw = kw;
+      const auto = pickDefault && /\/(all|video)(\/|$)/.test(location.pathname);
+      showTab(auto ? 'pick' : null);
+    } else if (curTab()) {
+      showTab(curTab());
+    }
   }
 
   // ---- 事件 ----
