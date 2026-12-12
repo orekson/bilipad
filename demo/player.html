@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>模擬影片頁</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px -apple-system,"Microsoft JhengHei",sans-serif;color:#18191c;background:#fff}
+header{height:56px;display:flex;align-items:center;padding:0 24px;color:#61666d;border-bottom:1px solid #e3e5e7}
+main{max-width:980px;margin:18px auto;padding:0 20px}h1{font-size:20px;margin:0 0 14px}
+.bpx-player-container{position:relative;width:100%;aspect-ratio:16/9;background:#000;color:#fff;overflow:hidden}
+.bpx-player-container[data-screen=web]{position:fixed;inset:0;aspect-ratio:auto;z-index:100}
+.bpx-player-primary-area,.bpx-player-video-area,.bpx-player-video-wrap{position:absolute;inset:0}
+video{width:100%;height:100%;object-fit:contain;display:block}
+.bili-danmaku-x-dm{position:absolute;left:0;white-space:nowrap;font-size:24px;line-height:30px;text-shadow:0 0 3px #000,0 0 2px #000;animation:roll 14s linear infinite}
+@keyframes roll{from{transform:translateX(100vw)}to{transform:translateX(-60vw)}}
+.bpx-player-top-wrap{position:absolute;left:0;right:0;top:0;padding:16px 22px 40px;background:linear-gradient(rgba(0,0,0,.6),transparent);font-size:17px}
+.bpx-player-control-wrap{position:absolute;left:0;right:0;bottom:0;padding:40px 20px 14px;background:linear-gradient(transparent,rgba(0,0,0,.75))}
+.bar{height:4px;background:rgba(255,255,255,.3);border-radius:2px;margin-bottom:14px}.bar i{display:block;height:100%;background:#00aeec;border-radius:2px}
+.row{display:flex;gap:22px;align-items:center;font-size:14px}.row .sp{flex:1}.row button{all:unset}
+#commentapp{margin-top:26px}
+</style></head>
+<body><header>模擬影片頁（假資料）</header><main><h1>示範影片：從日出到日落</h1>
+<div id="bilibili-player"><div class="bpx-player-container" data-screen="normal"><div class="bpx-player-primary-area"><div class="bpx-player-video-area">
+<div class="bpx-player-video-wrap"><video playsinline muted loop></video></div><div id="dms"></div>
+<div class="bpx-player-top-wrap">示範影片：從日出到日落</div>
+<div class="bpx-player-control-wrap"><div class="bar"><i></i></div><div class="row"><span id="pp">❚❚</span><span id="time"></span><span class="sp"></span><span>1080P</span><span class="bpx-player-ctrl-playbackrate-result">倍速</span><button class="bpx-player-ctrl-web">網頁全螢幕</button></div></div>
+</div></div></div></div>
+<div id="commentapp"><bili-comments></bili-comments></div></main>
+<script>
+const q=s=>document.querySelector(s),v=q('video'),c=q('.bpx-player-container');
+window.player={getManifest:()=>({cid:1001}),seek(t){v.currentTime=t},play:()=>v.play().catch(()=>{}),pause:()=>v.pause(),setMuted(m){v.muted=m}};
+// 播放器本來的行為：點一下畫面就暫停／播放
+q('.bpx-player-video-area').addEventListener('click',e=>{if(!e.target.closest('.bpx-player-control-wrap'))v.paused?v.play():v.pause()});
+q('.bpx-player-ctrl-web').addEventListener('click',()=>{c.dataset.screen=c.dataset.screen==='web'?'normal':'web'});
+const fmt=t=>String(Math.floor(t/60)).padStart(2,'0')+':'+String(Math.floor(t%60)).padStart(2,'0');
+setInterval(()=>{q('.bar i').style.width=100*v.currentTime/(v.duration||1)+'%';q('#time').textContent=fmt(v.currentTime)+' / '+fmt(v.duration||0);q('#pp').textContent=v.paused?'▶':'❚❚'},100);
+window.DEMO_DMS.forEach((t,i)=>{const d=document.createElement('div');d.className='bili-danmaku-x-dm';d.textContent=t;d.style.top=(64+(i%6)*38)+'px';d.style.animationDelay=(-1.7*i-2)+'s';q('#dms').append(d)});
+// 極簡版留言元件：跟真的一樣用 list 屬性決定內容和順序（外觀是模擬的）
+customElements.define('bili-comments',class extends HTMLElement{
+  constructor(){super();this.attachShadow({mode:'open'});this._l=[]}
+  connectedCallback(){this.list=window.DEMO_NATIVE}
+  get list(){return this._l}
+  set list(l){this._l=l;this.shadowRoot.innerHTML=`<style>.i{display:flex;gap:12px;padding:14px 0;border-bottom:1px solid #f1f2f3}.f{width:40px;height:40px;border-radius:50%;flex:none}.n{font-size:13px;color:#61666d}.t{margin:4px 0 6px;line-height:1.6}.m{font-size:13px;color:#9499a0;display:flex;gap:18px}</style>`+l.map(r=>`<div class="i"><div class="f" style="background:hsl(${r.rpid*47%360} 60% 72%)"></div><div><div class="n">${r.member.uname}</div><div class="t">${r.content.message}</div><div class="m"><span>${r.ago}</span><span>👍 ${r.like}</span><span>回覆</span><span>共 ${r.rcount} 則回覆</span></div></div></div>`).join('')}
+});
+fetch('/demo.mp4').then(r=>r.blob()).then(b=>{v.src=URL.createObjectURL(b);v.currentTime=10;v.play()});
+</script></body></html>

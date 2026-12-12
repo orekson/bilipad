@@ -1,0 +1,11 @@
+{
+  "name": "bilipad",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "node demo/run.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.50.0"
+  }
+}
