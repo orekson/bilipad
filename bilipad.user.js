@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliPad 橫屏全螢幕
 // @namespace    bilipad
-// @version      1.7.0
+// @version      1.8.0
 // @description  iPad Safari 看 B站網頁版：一鍵網頁全螢幕、長按影片二倍速（彈幕同步加速）、搜尋結果重新排序（精選：近期熱門＋高播放）與「直播」分頁、點彈幕停住並可按讚／複製、新影片不再自動靜音，接近 HD 版 App 的手感。
 // @match        *://*.bilibili.com/*
 // @match        *://bilibili.com/*
@@ -184,6 +184,7 @@
     btn.style.display = m ? '' : 'none'; // 首頁、搜尋頁這些沒有播放器的地方就不顯示按鈕
     watchVideo();
     liveTab();
+    commentTick();
     warmVideo();
     const lab = $('.bpx-player-ctrl-playbackrate-result'); // 預熱的 1.0001 倍在按鈕上照樣顯示「倍速」
     if (lab && !(touch && touch.fast)) lab.classList.toggle('bilipad-hide', video()?.playbackRate === WARM);
@@ -616,7 +617,7 @@
     .bp-panel{display:none;max-width:1200px;margin:0 auto;padding:16px 24px 40px;box-sizing:border-box}
     body[data-bilipad-tab="pick"] #bilipad-pick-panel, body[data-bilipad-tab="live"] #bilipad-live-panel{display:block}
     .bp-panel .bl-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px;color:#61666d;font-size:13px}
-    .bp-panel .bl-sorts{display:flex;gap:8px}
+    .bp-panel .bl-sorts{display:flex;gap:8px;flex-wrap:wrap}
     .bp-panel .bl-sorts button{border:none;background:#f1f2f3;color:#61666d;font:13px -apple-system,sans-serif;padding:6px 14px;border-radius:16px;-webkit-tap-highlight-color:transparent}
     .bp-panel .bl-sorts button.on{background:#dff6fd;color:#00aeec;font-weight:500}
     .bp-panel .bl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:20px 16px}
@@ -688,8 +689,13 @@
       const R = `&pubtime_begin_s=${cut}&pubtime_end_s=${now}`;
       return [['click', 1, R], ['click', 2, R], ['totalrank', 1, R], ['totalrank', 2, R]];
     }
-    const P = `&pubtime_begin_s=1&pubtime_end_s=${cut}`; // 45 天以前的
-    return [['totalrank', 1, P], ['totalrank', 2, P], ['click', 1, P], ['click', 2, P], ['click', 3, '']];
+    if (kind === 'week') { // 一週內
+      const W = `&pubtime_begin_s=${now - 7 * 86400}&pubtime_end_s=${now}`;
+      return [['click', 1, W], ['click', 2, W], ['click', 3, W], ['totalrank', 1, W], ['totalrank', 2, W]];
+    }
+    // 往期熱門：不限時間，多抓「最多播放」和較舊的熱門影片
+    const P = `&pubtime_begin_s=1&pubtime_end_s=${cut}`;
+    return [['click', 1, ''], ['click', 2, ''], ['click', 3, ''], ['click', 4, ''], ['click', 1, P], ['click', 2, P]];
   }
 
   async function fetchPick(kw, pool = new Map()) {
@@ -753,13 +759,15 @@
     list.slice().sort((a, b) => b.score - a.score).forEach(push); // 剩下的（不太相關、播放很少）放最後
     return out;
   }
-  // 精選：上面的交錯排法。近期熱門：45 天內，依每天平均播放。往期熱門：45 天以前，依總播放。
+  // 精選：上面的交錯排法。近期熱門：45 天內，依每天平均播放。往期熱門：不限時間，依總播放。一週內：7 天內，依播放。
   const PICK_SORTS = {
     score: ['精選', '近期熱門與往期熱門交錯', (list) => interleave(list.filter((x) => x.base))],
     recent: ['近期熱門', `近 ${RECENT_DAYS} 天內，依每天平均播放`, (list) => list
       .filter((x) => x.ageDays <= RECENT_DAYS && x.rel >= 0.45 && x.play >= 1000).sort((a, b) => b.trend - a.trend)],
-    past: ['往期熱門', `${RECENT_DAYS} 天以前，依總播放`, (list) => list
-      .filter((x) => x.ageDays > RECENT_DAYS && x.rel >= 0.45 && x.play >= 2000).sort((a, b) => b.ever - a.ever)],
+    past: ['往期熱門', '不限時間，依總播放', (list) => list
+      .filter((x) => x.rel >= 0.45 && x.play >= 2000).sort((a, b) => b.play - a.play)],
+    week: ['一週內', '7 天內發布，依播放數', (list) => list
+      .filter((x) => x.ageDays <= 7 && x.rel >= 0.45).sort((a, b) => b.play - a.play)],
   };
   let pickSort = 'score';
   let pickState = null; // { kw, pool, loaded: Set(分支) }
@@ -921,6 +929,231 @@
     } else if (curTab()) {
       showTab(curTab());
     }
+  }
+
+  // ---- WBI 簽名（B站新版 API 要的參數簽名）----
+  function md5(str) {
+    const s = unescape(encodeURIComponent(str));
+    const K = [], S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
+    const n = ((s.length + 8) >> 6) + 1, W = new Array(n * 16).fill(0);
+    for (let i = 0; i < s.length; i++) W[i >> 2] |= s.charCodeAt(i) << ((i % 4) * 8);
+    W[s.length >> 2] |= 0x80 << ((s.length % 4) * 8);
+    W[n * 16 - 2] = s.length * 8;
+    let a0 = 0x67452301, b0 = 0xefcdab89 | 0, c0 = 0x98badcfe | 0, d0 = 0x10325476;
+    for (let o = 0; o < W.length; o += 16) {
+      let a = a0, b = b0, c = c0, d = d0;
+      for (let i = 0; i < 64; i++) {
+        let f, g;
+        if (i < 16) { f = (b & c) | (~b & d); g = i; }
+        else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
+        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
+        else { f = c ^ (b | ~d); g = (7 * i) % 16; }
+        const t = d; d = c; c = b;
+        const x = (a + f + K[i] + W[o + g]) | 0, r = S[(i >> 4) * 4 + (i % 4)];
+        b = (b + ((x << r) | (x >>> (32 - r)))) | 0; a = t;
+      }
+      a0 = (a0 + a) | 0; b0 = (b0 + b) | 0; c0 = (c0 + c) | 0; d0 = (d0 + d) | 0;
+    }
+    return [a0, b0, c0, d0].map((v) => [0, 8, 16, 24].map((sh) => ((v >>> sh) & 255).toString(16).padStart(2, '0')).join('')).join('');
+  }
+  const WBI_TAB = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+    37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52];
+  let wbiKey = null;
+  async function getWbiKey() {
+    if (wbiKey && wbiKey.t > Date.now() - 3600e3) return wbiKey.k;
+    const j = await (await fetch('https://api.bilibili.com/x/web-interface/nav', { credentials: 'include' })).json();
+    const name = (u) => (u || '').split('/').pop().split('.')[0];
+    const raw = name(j.data?.wbi_img?.img_url) + name(j.data?.wbi_img?.sub_url);
+    wbiKey = { t: Date.now(), k: WBI_TAB.map((i) => raw[i]).join('').slice(0, 32) };
+    return wbiKey.k;
+  }
+  async function wbiQuery(params) {
+    const key = await getWbiKey();
+    const p = { ...params, wts: Math.floor(Date.now() / 1000) };
+    const q = Object.keys(p).sort().map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(String(p[k]).replace(/[!'()*]/g, ''))}`).join('&');
+    return q + '&w_rid=' + md5(q + key);
+  }
+
+  // ---- 留言排序：在留言區上方加「預設／熱門／最近」 ----
+  // 熱門：讚數高的在前；讚不多但回覆很多的也往前排。最近：一天內的留言，依讚數排。
+  const CMT_KEY = 'bilipad-cmt-sort';
+  let cmtSort = localStorage.getItem(CMT_KEY) || 'default';
+  const CMT_SORTS = { default: '預設', hot: '熱門', recent: '最近' };
+  const CMT_CSS = `
+    #bilipad-cbar{display:flex;align-items:center;gap:8px;margin:8px 0 12px;flex-wrap:wrap}
+    #bilipad-cbar button{border:none;background:#f1f2f3;color:#61666d;font:13px -apple-system,sans-serif;padding:6px 14px;border-radius:16px;-webkit-tap-highlight-color:transparent}
+    #bilipad-cbar button.on{background:#dff6fd;color:#00aeec;font-weight:500}
+    #bilipad-cbar .note{color:#9499a0;font-size:12px}
+    body[data-bilipad-cmt] #commentapp > :not(#bilipad-cbar):not(#bilipad-cpanel){display:none!important}
+    #bilipad-cpanel{display:none}
+    body[data-bilipad-cmt] #bilipad-cpanel{display:block}
+    #bilipad-cpanel .bc-item{display:flex;gap:12px;padding:14px 0;border-bottom:1px solid #f1f2f3}
+    #bilipad-cpanel .bc-face{width:40px;height:40px;border-radius:50%;flex:none;background:#e3e5e7}
+    #bilipad-cpanel .bc-sub .bc-face{width:24px;height:24px}
+    #bilipad-cpanel .bc-body{flex:1;min-width:0}
+    #bilipad-cpanel .bc-name{font-size:13px;color:#61666d;font-weight:500}
+    #bilipad-cpanel .bc-text{margin-top:4px;font-size:15px;line-height:24px;color:#18191c;word-break:break-word;white-space:pre-wrap}
+    #bilipad-cpanel .bc-text img.em{width:20px;height:20px;vertical-align:text-bottom}
+    #bilipad-cpanel .bc-pics{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+    #bilipad-cpanel .bc-pics img{max-width:140px;max-height:140px;border-radius:6px;object-fit:cover}
+    #bilipad-cpanel .bc-meta{margin-top:6px;display:flex;gap:16px;font-size:13px;color:#9499a0;align-items:center}
+    #bilipad-cpanel .bc-top{color:#ff6699;border:1px solid #ff6699;border-radius:3px;font-size:11px;padding:0 3px;margin-right:6px}
+    #bilipad-cpanel .bc-more{border:none;background:none;color:#00aeec;font:13px -apple-system,sans-serif;padding:0}
+    #bilipad-cpanel .bc-sub{margin-top:8px;background:#f6f7f8;border-radius:8px;padding:4px 12px}
+    #bilipad-cpanel .bc-sub .bc-item{padding:8px 0;border-bottom:none}
+    #bilipad-cpanel .bc-sub .bc-text{font-size:14px;line-height:22px}
+    #bilipad-cpanel .bc-msg{padding:40px 0;text-align:center;color:#9499a0;font-size:14px}
+  `;
+  let cmtCssAdded = false, cmtState = null; // { key, aid, sort, list|null }
+
+  async function videoAid() {
+    const m = location.pathname.match(/\/video\/(BV\w+|av(\d+))/i);
+    if (!m) return null;
+    if (m[2]) return Number(m[2]);
+    const j = await (await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${m[1]}`, { credentials: 'include' })).json();
+    return j.data?.aid || null;
+  }
+
+  // 抓一頁留言（mode 2 = 依時間，3 = 依熱度）；新版要 WBI 簽名，失敗就改用舊的介面
+  async function replyPage(aid, mode, offset) {
+    try {
+      const q = await wbiQuery({ oid: aid, type: 1, mode, pagination_str: JSON.stringify({ offset: offset || '' }), plat: 1, web_location: 1315875 });
+      const j = await (await fetch('https://api.bilibili.com/x/v2/reply/wbi/main?' + q, { credentials: 'include' })).json();
+      if (j.code === 0) return j.data;
+    } catch (_) {}
+    if (offset) return null;
+    const j = await (await fetch(`https://api.bilibili.com/x/v2/reply/main?type=1&oid=${aid}&mode=${mode}&next=0&ps=20`, { credentials: 'include' })).json();
+    if (j.code !== 0) throw new Error(j.message || String(j.code));
+    return j.data;
+  }
+
+  async function fetchComments(aid, sort, onProgress) {
+    const mode = sort === 'hot' ? 3 : 2;
+    const since = Date.now() / 1000 - 86400;
+    const seen = new Map();
+    let offset = '', top = [];
+    for (let page = 0; page < (sort === 'hot' ? 8 : 15); page++) {
+      const d = await replyPage(aid, mode, offset);
+      if (!d) break;
+      if (page === 0) top = d.top_replies || (d.upper?.top ? [d.upper.top] : []);
+      const list = d.replies || [];
+      list.forEach((r) => seen.set(r.rpid, r));
+      onProgress?.(seen.size);
+      offset = d.cursor?.pagination_reply?.next_offset;
+      if (!list.length || d.cursor?.is_end || !offset) break;
+      if (sort === 'recent' && list[list.length - 1].ctime < since) break; // 已經抓到一天以前了
+    }
+    let out = [...seen.values()];
+    if (sort === 'recent') {
+      out = out.filter((r) => r.ctime >= since).sort((a, b) => b.like - a.like || b.rcount - a.rcount || b.ctime - a.ctime);
+    } else {
+      // 讚數為主；回覆數也算進去，讚不高但很多人回的會往上排
+      const hot = (r) => Math.log10(r.like + 1) + 0.7 * Math.log10(r.rcount + 1);
+      out.sort((a, b) => hot(b) - hot(a));
+      const topIds = new Set(top.map((r) => r.rpid));
+      out = [...top.map((r) => ({ ...r, _top: true })), ...out.filter((r) => !topIds.has(r.rpid))];
+    }
+    return out;
+  }
+
+  function cmtText(r) {
+    const c = r.content || {};
+    let html = esc(c.message);
+    for (const [k, e] of Object.entries(c.emote || {})) {
+      html = html.split(esc(k)).join(`<img class="em" referrerpolicy="no-referrer" src="${esc(https(e.url))}" alt="${esc(k)}">`);
+    }
+    return html;
+  }
+  function cmtTime(ts) {
+    const s = Date.now() / 1000 - ts;
+    if (s < 60) return '剛剛';
+    if (s < 3600) return Math.floor(s / 60) + '分鐘前';
+    if (s < 86400) return Math.floor(s / 3600) + '小時前';
+    const d = new Date(ts * 1000);
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }
+  function cmtItem(r, sub = false) {
+    const pics = (r.content?.pictures || []).map((p) => `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(https(p.img_src))}@240w.webp">`).join('');
+    return `<div class="bc-item" data-rpid="${r.rpid}">
+      <img class="bc-face" loading="lazy" referrerpolicy="no-referrer" src="${esc(https(r.member?.avatar))}@80w_80h.webp">
+      <div class="bc-body">
+        <div class="bc-name">${r._top ? '<span class="bc-top">置頂</span>' : ''}${esc(r.member?.uname)}</div>
+        <div class="bc-text">${cmtText(r)}</div>
+        ${pics ? `<div class="bc-pics">${pics}</div>` : ''}
+        <div class="bc-meta"><span>${cmtTime(r.ctime)}</span><span>👍 ${fmtNum(r.like || 0)}</span>${
+          !sub && r.rcount ? `<button class="bc-more" data-root="${r.rpid}">${fmtNum(r.rcount)} 則回覆 ›</button>` : ''}</div>
+        ${sub ? '' : '<div class="bc-subwrap"></div>'}
+      </div></div>`;
+  }
+
+  async function showReplies(btn, aid) {
+    const wrap = btn.closest('.bc-body').querySelector('.bc-subwrap');
+    if (wrap.dataset.open) { wrap.innerHTML = ''; delete wrap.dataset.open; return; }
+    wrap.dataset.open = '1';
+    wrap.innerHTML = '<div class="bc-sub"><div class="bc-msg" style="padding:10px 0">載入回覆中…</div></div>';
+    try {
+      const j = await (await fetch(`https://api.bilibili.com/x/v2/reply/reply?type=1&oid=${aid}&root=${btn.dataset.root}&pn=1&ps=20`, { credentials: 'include' })).json();
+      const list = (j.data?.replies || []).sort((a, b) => b.like - a.like);
+      wrap.innerHTML = `<div class="bc-sub">${list.map((r) => cmtItem(r, true)).join('') || '<div class="bc-msg" style="padding:10px 0">沒有回覆</div>'}</div>`;
+    } catch (_) {
+      wrap.innerHTML = '<div class="bc-sub"><div class="bc-msg" style="padding:10px 0">回覆載入失敗</div></div>';
+    }
+  }
+
+  async function renderComments(panel) {
+    const key = location.pathname + '|' + cmtSort;
+    if (cmtState?.key === key) return;
+    const st = cmtState = { key, sort: cmtSort };
+    panel.innerHTML = '<div class="bc-msg">載入留言中…</div>';
+    try {
+      const aid = st.aid = await videoAid();
+      if (!aid) throw new Error('找不到影片編號');
+      const list = await fetchComments(aid, st.sort, (n) => {
+        if (cmtState === st) panel.innerHTML = `<div class="bc-msg">載入留言中…（${n} 則）</div>`;
+      });
+      if (cmtState !== st) return;
+      const hint = st.sort === 'recent' ? `一天內的留言 ${list.length} 則，依讚數排` : `共 ${list.length} 則，依讚數和回覆數排`;
+      panel.innerHTML = `<div class="bc-msg" style="padding:0 0 4px;text-align:left;font-size:12px">${hint}</div>` +
+        (list.length ? list.map((r) => cmtItem(r)).join('') : `<div class="bc-msg">${st.sort === 'recent' ? '一天內沒有新留言' : '還沒有留言'}</div>`);
+    } catch (e) {
+      if (cmtState === st) { cmtState = null; panel.innerHTML = `<div class="bc-msg">留言載入失敗：${esc(e.message)}（點「預設」看 B站原本的留言）</div>`; }
+    }
+  }
+
+  function commentTick() {
+    if (!/\/video\//.test(location.pathname)) return;
+    const app = $('#commentapp');
+    if (!app) return;
+    if (!cmtCssAdded) { const s = document.createElement('style'); s.textContent = CMT_CSS; document.head.appendChild(s); cmtCssAdded = true; }
+    let bar = $('#bilipad-cbar'), panel = $('#bilipad-cpanel');
+    if (!bar || bar.parentElement !== app) {
+      bar?.remove(); panel?.remove();
+      bar = document.createElement('div');
+      bar.id = 'bilipad-cbar';
+      bar.innerHTML = Object.entries(CMT_SORTS).map(([k, n]) => `<button data-sort="${k}">${n}</button>`).join('') +
+        '<span class="note">「預設」才能回覆、按讚</span>';
+      panel = document.createElement('div');
+      panel.id = 'bilipad-cpanel';
+      app.prepend(bar);
+      bar.after(panel);
+      bar.addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        cmtSort = b.dataset.sort;
+        localStorage.setItem(CMT_KEY, cmtSort);
+        cmtState = null; // 再點一次就重新整理
+        commentTick();
+      });
+      panel.addEventListener('click', (e) => {
+        const b = e.target.closest('.bc-more');
+        if (b && cmtState?.aid) showReplies(b, cmtState.aid);
+      });
+    }
+    bar.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.sort === cmtSort));
+    if (cmtSort === 'default') { delete document.body.dataset.bilipadCmt; return; }
+    document.body.dataset.bilipadCmt = cmtSort;
+    renderComments(panel);
   }
 
   // ---- 事件 ----
