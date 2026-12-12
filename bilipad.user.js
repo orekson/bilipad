@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BiliPad 橫屏全螢幕
 // @namespace    bilipad
-// @version      1.2.0
-// @description  iPad Safari 看 B站網頁版：橫拿自動網頁全螢幕、長按影片二倍速、點彈幕停住並可按讚／複製、新影片不再自動靜音，接近 HD 版 App 的手感。
+// @version      1.3.0
+// @description  iPad Safari 看 B站網頁版：一鍵網頁全螢幕、長按影片二倍速（彈幕同步加速）、往下滑影片固定在上方不變小視窗、點彈幕停住並可按讚／複製、新影片不再自動靜音，接近 HD 版 App 的手感。
 // @match        *://*.bilibili.com/*
 // @match        *://bilibili.com/*
 // @include      *://*.bilibili.com/*
@@ -14,12 +14,12 @@
 (function () {
   'use strict';
 
-  const AUTO_KEY = 'bilipad-auto';
+  const AUTO_KEY = 'bilipad-auto-v13'; // 1.3 起預設關閉，舊設定不沿用
   const landscape = window.matchMedia('(orientation: landscape)');
   const $ = (s) => document.querySelector(s);
   const video = () => $('#bilibili-player video') || $('.bpx-player-video-wrap video');
 
-  let auto = localStorage.getItem(AUTO_KEY) !== 'off'; // 自動模式，預設開
+  let auto = localStorage.getItem(AUTO_KEY) === 'on'; // 自動模式，預設關：新影片維持一般大小
   let userOverride = false; // 使用者手動切換過，就暫停自動，直到轉螢幕或換影片
   let expected = null;      // 腳本上次想要的狀態：true = 網頁全螢幕
   let lastClick = 0;
@@ -49,6 +49,11 @@
       background:rgba(0,0,0,.75);color:#fff;padding:10px 16px;border-radius:10px;
       font:15px -apple-system,sans-serif;pointer-events:none;transition:opacity .3s}
     body:has(.bpx-player-container[data-screen="web"]){overflow:hidden}
+    /* 往下滑看留言時，影片固定在上方（頂端留給 B站的導覽列） */
+    #playerWrap:has(.bpx-player-container[data-screen="normal"]),
+    #playerWrap:has(.bpx-player-container[data-screen="wide"]),
+    #playerWrap:has(.bpx-player-container[data-screen="mini"]){position:sticky!important;top:var(--bilipad-top,64px);z-index:100}
+    .left-container:has(#playerWrap){overflow:visible!important}
     .bpx-player-video-area{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
     #bilipad-speed{position:absolute;left:50%;top:14%;transform:translateX(-50%);z-index:200;
       background:rgba(0,0,0,.6);color:#fff;padding:6px 14px;border-radius:16px;
@@ -102,7 +107,7 @@
       userOverride = false;
       expected = null;
       refreshBtn();
-      toast(auto ? '自動模式：開（橫拿自動全螢幕）' : '自動模式：關');
+      toast(auto ? '自動模式：開（橫拿自動全螢幕）' : '自動模式：關（維持一般大小）');
       tick();
     }, 600);
   }, { passive: true });
@@ -130,6 +135,8 @@
     const m = mode();
     btn.style.display = m ? '' : 'none'; // 首頁、搜尋頁這些沒有播放器的地方就不顯示按鈕
     watchVideo();
+    watchMini();
+    headerOffset();
     if (!m || m === 'full') return; // 播放器還沒好，或使用者在用系統全螢幕
     const busy = Date.now() - lastClick < 1500;
 
@@ -155,7 +162,10 @@
   function unmuteNow() { // 只在你碰螢幕的當下呼叫，Safari 才會放行
     unmuteBlocked = false;
     const v = video();
-    if (isAutoMuted(v)) v.muted = false;
+    if (!isAutoMuted(v)) return;
+    // 要透過播放器自己的開關取消，否則播放器內部還記著「靜音」，會再把它設回去
+    try { if (window.player?.setMuted) window.player.setMuted(false); } catch (_) {}
+    if (v.muted) v.muted = false;
   }
 
   let watched = null;
@@ -169,6 +179,7 @@
       if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return; // 還沒碰過頁面，Safari 一定不准
       trying = true;
       const wasPlaying = !v.paused;
+      try { if (window.player?.setMuted) window.player.setMuted(false); } catch (_) {}
       v.muted = false;
       setTimeout(() => { // Safari 不准的話會把影片停掉，那就先恢復靜音播放，等你下次碰螢幕
         if (wasPlaying && v.paused && !v.ended) {
@@ -194,7 +205,9 @@
     if (!v || v.paused || !touch) return;
     touch.fast = true;
     touch.prevRate = v.playbackRate;
-    v.playbackRate = SPEED;
+    v.playbackRate = SPEED; // 只改一次速度，不經過播放器（播放器的 API 會連改兩次，比較容易卡）
+    fastDm = SPEED;
+    syncDanmakuSpeed();
     const area = $('.bpx-player-video-area');
     if (area && !$('#bilipad-speed')) {
       const b = document.createElement('div');
@@ -205,8 +218,25 @@
   }
   function stopFast() {
     const v = video();
-    if (v && touch && touch.fast) v.playbackRate = touch.prevRate || 1;
+    if (v && touch && touch.fast && v.playbackRate !== (touch.prevRate || 1)) v.playbackRate = touch.prevRate || 1;
+    if (fastDm !== 1) { fastDm = 1; syncDanmakuSpeed(); }
     $('#bilipad-speed')?.remove();
+  }
+
+  // 彈幕是用 CSS 動畫在跑，跟影片速度無關，要自己把動畫一起加速
+  let fastDm = 1, dmLoop = 0;
+  function syncDanmakuSpeed() {
+    cancelAnimationFrame(dmLoop);
+    const apply = () => {
+      for (const el of document.querySelectorAll('.bili-danmaku-x-dm')) {
+        for (const a of el.getAnimations()) if (a.playbackRate !== fastDm) a.playbackRate = fastDm;
+      }
+    };
+    apply();
+    if (fastDm !== 1) { // 加速期間新冒出來的彈幕也要跟上
+      const loop = () => { apply(); dmLoop = requestAnimationFrame(loop); };
+      dmLoop = requestAnimationFrame(loop);
+    }
   }
 
   function danmakuAt(x, y) {
@@ -480,6 +510,31 @@
       }
       likeBtn.disabled = false;
     });
+  }
+
+  // ---- 往下滑不要變成右下角小視窗 ----
+  let miniObs = null, miniTarget = null;
+  function watchMini() {
+    const c = $('.bpx-player-container');
+    if (!c || c === miniTarget) return;
+    miniTarget = c;
+    miniObs?.disconnect();
+    const fix = () => {
+      if (c.dataset.screen !== 'mini') return;
+      const v = video();
+      const wasPlaying = v && !v.paused;
+      $('.bpx-player-mini-close')?.click(); // 播放器自己的「關閉小視窗」，會回到原位置
+      if (wasPlaying) setTimeout(() => { if (v.paused && !v.ended) v.play().catch(() => {}); }, 150);
+    };
+    miniObs = new MutationObserver(fix);
+    miniObs.observe(c, { attributes: true, attributeFilter: ['data-screen'] });
+    fix();
+  }
+  function headerOffset() { // 影片固定的位置：B站上方導覽列的正下方
+    const h = $('.bili-header__bar');
+    const r = h && h.getBoundingClientRect();
+    const top = r && getComputedStyle(h).position === 'fixed' && r.bottom > 0 ? Math.round(r.bottom) : 0;
+    document.documentElement.style.setProperty('--bilipad-top', top + 'px');
   }
 
   // ---- 事件 ----
