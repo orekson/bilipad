@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliPad 橫屏全螢幕
 // @namespace    bilipad
-// @version      1.4.0
+// @version      1.5.0
 // @description  iPad Safari 看 B站網頁版：一鍵網頁全螢幕、長按影片二倍速（彈幕同步加速）、搜尋結果多一個「直播」分頁（依觀看人數排序）、點彈幕停住並可按讚／複製、新影片不再自動靜音，接近 HD 版 App 的手感。
 // @match        *://*.bilibili.com/*
 // @match        *://bilibili.com/*
@@ -52,7 +52,18 @@
     .bpx-player-video-area{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
     #bilipad-speed{position:absolute;left:50%;top:14%;transform:translateX(-50%);z-index:200;
       background:rgba(0,0,0,.6);color:#fff;padding:6px 14px;border-radius:16px;
-      font:600 15px -apple-system,sans-serif;pointer-events:none}
+      font:600 15px -apple-system,sans-serif;pointer-events:none;opacity:0;visibility:hidden}
+    #bilipad-speed.on{opacity:1;visibility:visible}
+    .bilipad-warm .bpx-player-ctrl-playbackrate-result.bilipad-hide{font-size:0!important}
+    .bilipad-warm .bpx-player-ctrl-playbackrate-result.bilipad-hide::after{content:"倍速";font-size:14px}
+    #bilipad-menu{position:fixed;right:64px;top:50%;transform:translateY(-50%);z-index:2147483647;width:280px;
+      background:rgba(30,30,30,.92);border-radius:14px;padding:6px 0;box-shadow:0 6px 24px rgba(0,0,0,.35);
+      -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+    #bilipad-menu button{display:flex;justify-content:space-between;align-items:center;width:100%;border:none;background:none;
+      color:#fff;font:15px -apple-system,sans-serif;padding:12px 16px;text-align:left;-webkit-tap-highlight-color:transparent}
+    #bilipad-menu button b{font-weight:500;color:#00aeec}
+    #bilipad-menu button:active{background:rgba(255,255,255,.08)}
+    #bilipad-menu .close{justify-content:center;color:#00aeec;border-top:1px solid rgba(255,255,255,.12);margin-top:4px}
     .bili-danmaku-x-dm.bilipad-sel{animation-play-state:paused!important;z-index:150;
       outline:1.5px solid rgba(255,255,255,.9);outline-offset:3px;border-radius:6px;
       background:rgba(0,0,0,.35)}
@@ -83,11 +94,11 @@
     toastTimer = setTimeout(() => { t.style.opacity = '0'; }, 1800);
   }
 
-  // ---- 浮動按鈕：點一下切換全螢幕，長按切換自動模式 ----
+  // ---- 浮動按鈕：點一下切換全螢幕，長按開設定 ----
   const btn = document.createElement('button');
   btn.id = 'bilipad-btn';
   btn.innerHTML = '⛶<span class="dot"></span>';
-  btn.setAttribute('aria-label', '切換網頁全螢幕（長按切換自動模式）');
+  btn.setAttribute('aria-label', '切換網頁全螢幕（長按開設定）');
   btn.style.display = 'none';
   const refreshBtn = () => btn.classList.toggle('off', !auto);
   refreshBtn();
@@ -95,16 +106,7 @@
   let pressTimer, longPressed = false;
   btn.addEventListener('touchstart', () => {
     longPressed = false;
-    pressTimer = setTimeout(() => {
-      longPressed = true;
-      auto = !auto;
-      localStorage.setItem(AUTO_KEY, auto ? 'on' : 'off');
-      userOverride = false;
-      expected = null;
-      refreshBtn();
-      toast(auto ? '自動模式：開（橫拿自動全螢幕）' : '自動模式：關（維持一般大小）');
-      tick();
-    }, 600);
+    pressTimer = setTimeout(() => { longPressed = true; openMenu(); }, 600);
   }, { passive: true });
   btn.addEventListener('touchend', () => clearTimeout(pressTimer), { passive: true });
   btn.addEventListener('touchmove', () => clearTimeout(pressTimer), { passive: true });
@@ -120,6 +122,56 @@
   });
   document.body.appendChild(btn);
 
+  // ---- 設定選單（長按 ⛶） ----
+  // 二倍速模式：
+  //   warm   平常就用 1.0001 倍播放（看不出差別），Safari 的變速處理一直開著，切到 2 倍只是改數字，不用重新啟動 → 最不卡
+  //   direct 直接 1 倍 ↔ 2 倍
+  //   pitch  2 倍時不保留音調（聲音會變尖，但 Safari 不用做音調處理）
+  const FAST_KEY = 'bilipad-fastmode', DEBUG_KEY = 'bilipad-debug';
+  const FAST_MODES = { warm: 'A 預熱（建議）', direct: 'B 直接切換', pitch: 'C 不保留音調' };
+  let fastMode = FAST_MODES[localStorage.getItem(FAST_KEY)] ? localStorage.getItem(FAST_KEY) : 'warm';
+  let debug = localStorage.getItem(DEBUG_KEY) === 'on';
+
+  function openMenu() {
+    $('#bilipad-menu')?.remove();
+    const m = document.createElement('div');
+    m.id = 'bilipad-menu';
+    const row = (label, value, onTap) => {
+      const b = document.createElement('button');
+      b.innerHTML = `<span>${label}</span><b>${value()}</b>`;
+      b.addEventListener('click', (e) => { e.stopPropagation(); onTap(); b.querySelector('b').textContent = value(); });
+      m.appendChild(b);
+    };
+    row('橫拿自動全螢幕', () => (auto ? '開' : '關'), () => {
+      auto = !auto; localStorage.setItem(AUTO_KEY, auto ? 'on' : 'off');
+      userOverride = false; expected = null; refreshBtn(); tick();
+    });
+    row('長按二倍速模式', () => FAST_MODES[fastMode], () => {
+      const keys = Object.keys(FAST_MODES);
+      fastMode = keys[(keys.indexOf(fastMode) + 1) % keys.length];
+      localStorage.setItem(FAST_KEY, fastMode);
+      warmVideo(true);
+    });
+    row('放開時顯示卡頓測量', () => (debug ? '開' : '關'), () => { debug = !debug; localStorage.setItem(DEBUG_KEY, debug ? 'on' : 'off'); });
+    const close = document.createElement('button');
+    close.className = 'close';
+    close.textContent = '完成';
+    close.addEventListener('click', (e) => { e.stopPropagation(); m.remove(); });
+    m.appendChild(close);
+    (document.fullscreenElement || document.webkitFullscreenElement || document.body).appendChild(m);
+  }
+
+  // 預熱：只在「正常 1 倍」時改成 1.0001；你自己在播放器選了其他倍速就不動
+  const WARM = 1.0001;
+  function warmVideo(force) {
+    const v = video();
+    if (!v || (touch && touch.fast)) return;
+    const on = fastMode === 'warm';
+    $('.bpx-player-container')?.classList.toggle('bilipad-warm', on);
+    if (on && v.playbackRate === 1) v.playbackRate = WARM;
+    else if (!on && force && v.playbackRate === WARM) v.playbackRate = 1;
+  }
+
   // ---- 橫拿自動網頁全螢幕 ----
   function tick() {
     if (location.href !== lastUrl) { // 換集、換影片
@@ -131,6 +183,10 @@
     btn.style.display = m ? '' : 'none'; // 首頁、搜尋頁這些沒有播放器的地方就不顯示按鈕
     watchVideo();
     liveTab();
+    warmVideo();
+    const lab = $('.bpx-player-ctrl-playbackrate-result'); // 預熱的 1.0001 倍在按鈕上照樣顯示「倍速」
+    if (lab && !(touch && touch.fast)) lab.classList.toggle('bilipad-hide', video()?.playbackRate === WARM);
+    speedBadge();
     if (!m || m === 'full') return; // 播放器還沒好，或使用者在用系統全螢幕
     const busy = Date.now() - lastClick < 1500;
 
@@ -194,27 +250,69 @@
   let touch = null;          // { x, y, timer, fast, prevRate }
   let swallowClickUntil = 0; // 吃掉長按或點彈幕之後跟著來的 click，避免播放器暫停
 
+  // 倍速標籤先建好藏著，長按時只切換顯示，不在播放中插入新元素（插元素會讓 Safari 重排畫面）
+  function speedBadge() {
+    const area = $('.bpx-player-video-area');
+    if (!area) return null;
+    let b = $('#bilipad-speed');
+    if (!b || b.parentElement !== area) {
+      b?.remove();
+      b = document.createElement('div');
+      b.id = 'bilipad-speed';
+      b.textContent = `▶▶ ${SPEED} 倍速中`;
+      area.appendChild(b);
+    }
+    return b;
+  }
+
+  // 卡頓測量：用 requestVideoFrameCallback 看畫面多久沒更新
+  let measure = null;
+  function startMeasure(v, label) {
+    if (!debug || !v.requestVideoFrameCallback) return;
+    const m = { label, maxGap: 0, waits: 0, last: 0, until: performance.now() + 1200 };
+    const onWait = () => m.waits++;
+    v.addEventListener('waiting', onWait);
+    const cb = (now) => {
+      if (m.last) m.maxGap = Math.max(m.maxGap, now - m.last);
+      m.last = now;
+      if (now < m.until) v.requestVideoFrameCallback(cb);
+      else { v.removeEventListener('waiting', onWait); toast(`${m.label}：畫面最久停 ${Math.round(m.maxGap)}ms${m.waits ? `，緩衝 ${m.waits} 次` : ''}（${FAST_MODES[fastMode]}）`); }
+    };
+    v.requestVideoFrameCallback(cb);
+    measure = m;
+  }
+
+  function setRate(v, r) {
+    if (fastMode === 'pitch') {
+      const keep = r === 1 || r === WARM;
+      if ('preservesPitch' in v) v.preservesPitch = keep;
+      if ('webkitPreservesPitch' in v) v.webkitPreservesPitch = keep;
+    }
+    if (v.playbackRate !== r) v.playbackRate = r;
+  }
+
   function startFast() {
     const v = video();
     if (!v || v.paused || !touch) return;
     touch.fast = true;
     touch.prevRate = v.playbackRate;
-    v.playbackRate = SPEED; // 只改一次速度，不經過播放器（播放器的 API 會連改兩次，比較容易卡）
-    fastDm = SPEED;
-    syncDanmakuSpeed();
-    const area = $('.bpx-player-video-area');
-    if (area && !$('#bilipad-speed')) {
-      const b = document.createElement('div');
-      b.id = 'bilipad-speed';
-      b.textContent = `▶▶ ${SPEED} 倍速中`;
-      area.appendChild(b);
-    }
+    startMeasure(v, '加速');
+    setRate(v, SPEED); // 只改一次速度，不經過播放器（播放器的 API 會連改兩次）
+    speedBadge()?.classList.add('on');
+    $('.bpx-player-ctrl-playbackrate-result')?.classList.remove('bilipad-hide');
+    // 彈幕加速放到下一格畫面再做，不要跟影片變速擠在同一格
+    requestAnimationFrame(() => { fastDm = SPEED; syncDanmakuSpeed(); });
   }
   function stopFast() {
     const v = video();
-    if (v && touch && touch.fast && v.playbackRate !== (touch.prevRate || 1)) v.playbackRate = touch.prevRate || 1;
-    if (fastDm !== 1) { fastDm = 1; syncDanmakuSpeed(); }
-    $('#bilipad-speed')?.remove();
+    if (v && touch && touch.fast) {
+      startMeasure(v, '恢復');
+      let back = touch.prevRate || 1;
+      if (fastMode === 'warm' && back === 1) back = WARM;
+      setRate(v, back);
+    }
+    $('#bilipad-speed')?.classList.remove('on');
+    if (fastDm !== 1) requestAnimationFrame(() => { fastDm = 1; syncDanmakuSpeed(); });
   }
 
   // 彈幕是用 CSS 動畫在跑，跟影片速度無關，要自己把動畫一起加速
@@ -246,6 +344,7 @@
 
   window.addEventListener('touchstart', (e) => {
     unmuteNow();
+    if ($('#bilipad-menu') && !e.target.closest?.('#bilipad-menu, #bilipad-btn')) $('#bilipad-menu').remove();
     if ($('#bilipad-bubble') && !e.target.closest?.('#bilipad-bubble')) hideBubble();
     if (e.touches.length !== 1 || !e.target.closest?.('.bpx-player-video-area')) return;
     if (e.target.closest('.bpx-player-control-wrap, .bpx-player-sending-area, #bilipad-btn')) return;
