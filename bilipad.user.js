@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BiliPad 橫屏全螢幕
 // @namespace    bilipad
-// @version      1.10.2
-// @description  iPad Safari 看 B站網頁版：一鍵網頁全螢幕、長按影片二倍速（彈幕同步加速）、搜尋結果重新排序（精選：近期熱門＋高播放）與「直播」分頁、點彈幕停住並可按讚／複製、新影片不再自動靜音，接近 HD 版 App 的手感。
+// @version      1.10.5
+// @description  讓 iPad Safari 看 B站網頁版像用 App：全螢幕雙擊快轉／暫停、長按二倍速（彈幕同步加速）、點彈幕按讚／複製、搜尋重新排序（精選／近期熱門／往期熱門／一週內）、直播分頁、留言依熱門／最近排序、新影片不再自動靜音。
 // @match        *://*.bilibili.com/*
 // @match        *://bilibili.com/*
 // @include      *://*.bilibili.com/*
@@ -58,6 +58,9 @@
       background:rgba(0,0,0,.45);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
       font:600 15px -apple-system,sans-serif;pointer-events:none;opacity:0;transition:opacity .25s}
     #bilipad-seek b{font-size:26px;letter-spacing:-4px}
+    .bpx-player-container.bilipad-noctl .bpx-player-control-wrap,
+    .bpx-player-container.bilipad-noctl .bpx-player-top-wrap,
+    .bpx-player-container.bilipad-noctl .bpx-player-sending-area{opacity:0!important;visibility:hidden!important;pointer-events:none!important}
     #bilipad-seek.on{opacity:1;transition:none}
     #bilipad-seek.left{left:12%} #bilipad-seek.right{right:12%} #bilipad-seek.center{left:50%;margin-left:-60px}
     #bilipad-viewer{position:fixed;inset:0;z-index:2147483646;background:#000;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none}
@@ -197,6 +200,7 @@
     watchVideo();
     liveTab();
     commentTick();
+    ctlTick();
     warmVideo();
     const lab = $('.bpx-player-ctrl-playbackrate-result'); // 預熱的 1.0001 倍在按鈕上照樣顯示「倍速」
     if (lab && !(touch && touch.fast)) lab.classList.toggle('bilipad-hide', video()?.playbackRate === WARM);
@@ -377,7 +381,9 @@
     h._t = setTimeout(() => h.classList.remove('on'), 650);
   }
   // 設定播放或暫停；過一下再檢查一次，播放器若又自己切回去就改回來
+  let playTimers = [];
   function setPlaying(want) {
+    playTimers.forEach(clearTimeout); // 取消上一個手勢還沒跑完的檢查，免得跳轉後馬上暫停又被恢復播放
     const apply = () => {
       const v = video();
       if (!v || v.paused === !want) return;
@@ -385,8 +391,7 @@
       try { want ? (p?.play ? p.play() : v.play()) : (p?.pause ? p.pause() : v.pause()); } catch (_) { want ? v.play()?.catch?.(() => {}) : v.pause(); }
     };
     apply();
-    setTimeout(apply, 250);
-    setTimeout(apply, 700);
+    playTimers = [setTimeout(apply, 250), setTimeout(apply, 700)];
   }
   function seekBy(zone) {
     const v = video();
@@ -399,8 +404,7 @@
     setPlaying(tapSeq.playing); // 原本在播就繼續播；原本暫停才維持暫停
   }
   function togglePause(wasPlaying) { // 依「點下去之前」的狀態切換：在播 → 暫停，暫停 → 播放
-    setPlaying(!wasPlaying);
-    seekHint('center', wasPlaying ? '暫停' : '播放', wasPlaying ? '❚❚' : '▶');
+    setPlaying(!wasPlaying); // 不顯示提示圖示
   }
   // 回傳 true = 這一下是手勢（點兩下或連續跳轉），不要再當成單點
   function fsTap(x, y, playing) {
@@ -415,18 +419,33 @@
     tapSeq = { t: now, zone, chain: false, total: 0, playing };
     return false;
   }
-  // 單點：讓播放器以為滑鼠動了，叫出控制列
-  function showControls(x, y) {
-    const c = $('.bpx-player-container'), area = $('.bpx-player-video-area');
-    for (const el of [area, c]) el?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y }));
+  // ---- 全螢幕控制列：播放中點一下收起、3 秒沒動也收起；只有暫停時才會出來 ----
+  let ctlShown = true, ctlTimer = 0, ctlWasPaused = null, ctlActive = false;
+  function ctlHideLater(ms = 3000) { clearTimeout(ctlTimer); ctlTimer = setTimeout(() => { ctlShown = false; ctlTick(); }, ms); }
+  function ctlTick() {
+    const c = $('.bpx-player-container'), v = video();
+    const on = gestureOn() && !!c && !!v;
+    if (v && !v.__bpCtl) { v.__bpCtl = true; v.addEventListener('play', ctlTick); v.addEventListener('pause', ctlTick); } // 暫停／播放時馬上反應
+    if (!on) { if (ctlActive) { c?.classList.remove('bilipad-noctl'); ctlActive = false; ctlWasPaused = null; clearTimeout(ctlTimer); } return; }
+    if (!ctlActive) { ctlActive = true; ctlShown = true; ctlWasPaused = v.paused; if (!v.paused) ctlHideLater(); } // 剛進全螢幕先顯示一下
+    if (v.paused !== ctlWasPaused) { // 暫停 → 出來；繼續播放 → 收起
+      ctlWasPaused = v.paused;
+      clearTimeout(ctlTimer);
+      ctlShown = v.paused;
+    }
+    c.classList.toggle('bilipad-noctl', !v.paused && !ctlShown);
   }
+  function ctlTapHide() { if (ctlShown && !video()?.paused) { ctlShown = false; clearTimeout(ctlTimer); ctlTick(); } }
 
   window.addEventListener('touchstart', (e) => {
     unmuteNow();
     if ($('#bilipad-menu') && !e.target.closest?.('#bilipad-menu, #bilipad-btn')) $('#bilipad-menu').remove();
     if ($('#bilipad-bubble') && !e.target.closest?.('#bilipad-bubble')) hideBubble();
     if (e.touches.length !== 1 || !e.target.closest?.('.bpx-player-video-area')) return;
-    if (e.target.closest('.bpx-player-control-wrap, .bpx-player-sending-area, #bilipad-btn')) return;
+    if (e.target.closest('.bpx-player-control-wrap, .bpx-player-sending-area, .bpx-player-top-wrap, #bilipad-btn')) {
+      if (ctlActive && ctlShown && !video()?.paused) ctlHideLater(); // 正在按控制列，晚點再收
+      return;
+    }
     const t = e.touches[0];
     touch = { x: t.clientX, y: t.clientY, fast: false, prevRate: 1, playing: !(video()?.paused ?? true) };
     touch.timer = setTimeout(startFast, 450);
@@ -448,14 +467,14 @@
       swallowClickUntil = Date.now() + 500;
       e.preventDefault();
     } else if (gestureOn()) {
-      // 全螢幕：點兩下左右跳 5 秒、中間暫停；點一下只叫出控制列，不會暫停
+      // 全螢幕：點兩下左右跳 5 秒、中間暫停；點一下收起控制列，不會暫停
       swallowClickUntil = Date.now() + 500;
       e.preventDefault();
       e.stopPropagation();
       if (!fsTap(touch.x, touch.y, touch.playing)) {
         const hit = danmakuAt(touch.x, touch.y);
         if (hit) showBubble(hit);
-        else showControls(touch.x, touch.y);
+        else ctlTapHide();
       }
     } else {
       const hit = danmakuAt(touch.x, touch.y);
